@@ -51,6 +51,9 @@ struct m88rs6060_dev {
 	struct m88rs6060_cfg config;
 
 	bool select_stream_on_lock;
+	bool blind_request;
+	bool blind_acquisition;
+	u32 blind_center_khz;
 	bool TsClockChecked;  //clock retio
 	bool warm;		// for the init and download fw
 	s32 mclk;		/*main mclk */
@@ -2004,6 +2007,113 @@ static void m88res6060_set_ts_mode(struct m88rs6060_dev *dev)
 
 }
 
+/* Blind demodulator sequence from the TBS/Neumo M88RS6060 driver. */
+static const struct reg_sequence m88rs6060_blind_regs[] =
+{
+	{0x04, 0x00},
+
+	{0x8a, 0x01},
+	{0x16, 0xa7},
+
+	{0x30, 0x88},
+	{0x4a, 0x80},
+	{0x4d, 0x91},
+	{0x63, 0x60},
+	{0x64, 0x30},
+	{0x65, 0x40},
+	{0x68, 0x26},
+	{0x69, 0x4c},
+	{0xae, 0x09},
+	{0x22, 0x01},
+	{0x23, 0x00},
+	{0x24, 0x00},
+	{0x27, 0x07},
+	{0x9c, 0x31},
+	{0x9d, 0xc1},
+	{0xc3, 0x10},
+	{0xc4, 0x08},
+	{0xc5, 0xf0},
+	{0xc6, 0x40},
+	{0xcb, 0xf4},
+	{0xca, 0x00},
+	{0x85, 0x08},
+	//for s2 mode ts out en
+	{0x08, 0x47},
+	{0xf0, 0x03},
+
+	{0xfa, 0x01},
+	{0xf2, 0x00},
+	{0xfa, 0x00},
+	{0xe6, 0x00},
+	{0xe7, 0x03},
+
+	//for s mode vtb code rate all en
+	{0x08, 0x43},
+	{0xe0, 0xf8},
+	{0x00, 0x00},
+	{0xbd, 0x83},
+	{0xbe, 0xa1}};
+
+/* Allow a zero symbol rate through the DVB core's rate validation. Use the
+ * requested acquisition bandwidth as an initial estimate for clock recovery.
+ * A subsequent ordinary tune, including a DVBv3 request, returns to normal.
+ */
+static int m88rs6060_set_property(struct dvb_frontend *fe, struct dtv_property *prop)
+{
+	struct i2c_client *client = fe->demodulator_priv;
+	struct m88rs6060_dev *dev = i2c_get_clientdata(client);
+	struct dtv_frontend_properties *c = &fe->dtv_property_cache;
+
+	if (prop->cmd == DTV_TUNE) {
+		dev->blind_request = !c->symbol_rate;
+		if (dev->blind_request)
+			c->symbol_rate = clamp_t(u32, c->bandwidth_hz ?: 27500000,
+						 1000000, 45000000);
+	}
+	return 0;
+}
+
+static int m88rs6060_start_blind(struct m88rs6060_dev *dev, u32 rate)
+{
+	u32 clock_word = DIV_ROUND_CLOSEST_ULL((u64)rate << 16, dev->mclk);
+	int ret;
+
+	ret = regmap_multi_reg_write(dev->regmap, m88rs6060_blind_regs,
+				     ARRAY_SIZE(m88rs6060_blind_regs));
+	if (!ret)
+		ret = regmap_update_bits(dev->regmap, 0x4d, 2, 0);
+	if (!ret)
+		ret = regmap_write(dev->regmap, 0xc3, 8);
+	if (!ret)
+		ret = regmap_write(dev->regmap, 0xc8, 2);
+	if (!ret)
+		ret = regmap_write(dev->regmap, 0xc4, 4);
+	if (!ret)
+		ret = regmap_write(dev->regmap, 0xc7, rate <= 5000 ? 0x0b : 0x16);
+	if (!ret)
+		ret = regmap_write(dev->regmap, 0x61, clock_word & 0xff);
+	if (!ret)
+		ret = regmap_write(dev->regmap, 0x62, clock_word >> 8);
+	if (!ret)
+		ret = regmap_update_bits(dev->regmap, 0x08, 0xc4, 0);
+	if (!ret)
+		ret = regmap_write(dev->regmap, 0xe0, 0xf8);
+	if (!ret && rate <= 5000) {
+		static const struct reg_sequence narrow[] = {
+			{0xc0, 0x04}, {0x8a, 0x09}, {0x8b, 0x22}, {0x8c, 0x88},
+		};
+
+		ret = regmap_multi_reg_write(dev->regmap, narrow, ARRAY_SIZE(narrow));
+	}
+	if (!ret)
+		ret = regmap_write(dev->regmap, 0x5e, 0);
+	if (!ret)
+		ret = regmap_write(dev->regmap, 0x5f, 0);
+	if (!ret)
+		ret = regmap_write(dev->regmap, 0xb2, 0);
+	return ret;
+}
+
 static int m88rs6060_set_frontend(struct dvb_frontend *fe)
 {
 	struct i2c_client *client = fe->demodulator_priv;
@@ -2045,6 +2155,8 @@ static int m88rs6060_set_frontend(struct dvb_frontend *fe)
 				
 	mutex_lock(&dev->base->i2c_mutex);
 	
+	dev->blind_acquisition = dev->blind_request;
+	dev->blind_request = false;
 	symbol_rate_KSs = c->symbol_rate / 1000;
 	realFreq = c->frequency;
 	/*reset */
@@ -2061,7 +2173,7 @@ static int m88rs6060_set_frontend(struct dvb_frontend *fe)
 		regmap_write(dev->regmap, 0x00, 0x0);
 		regmap_write(dev->regmap, 0xb2, 0x0);
 	}
-	if (c->symbol_rate < 5000000) {
+	if (!dev->blind_acquisition && c->symbol_rate < 5000000) {
 		lpf_offset_KHz = 3000;
 		realFreq = c->frequency + 3000;
 	}
@@ -2097,6 +2209,17 @@ static int m88rs6060_set_frontend(struct dvb_frontend *fe)
 
 	rs6060_set_reg(dev, 0x00, 0x1);
 	rs6060_set_reg(dev, 0x00, 0x0);
+
+	if (dev->blind_acquisition) {
+		dev->blind_center_khz = DIV_ROUND_CLOSEST(realFreq, 1000) * 1000;
+		dev->select_stream_on_lock = false;
+		dev->TsClockChecked = false;
+		dev->fe_status = 0;
+		ret = m88rs6060_start_blind(dev, symbol_rate_KSs);
+		if (ret)
+			goto err;
+		goto tuned;
+	}
 
 	regmap_write(dev->regmap, 0xb2, 0x1);
 	regmap_write(dev->regmap, 0x00, 0x1);
@@ -2232,6 +2355,7 @@ static int m88rs6060_set_frontend(struct dvb_frontend *fe)
 	if(dev->config.HAS_CI)
 		dev->newTP = true;
 		
+tuned:
 	mutex_unlock(&dev->base->i2c_mutex);
 	return 0;
 
@@ -2715,6 +2839,15 @@ static int m88rs6060_read_status(struct dvb_frontend *fe,
 	if (!dev->warm)
 		return -EAGAIN;
 	mutex_lock(&dev->base->i2c_mutex);
+	if (dev->blind_acquisition) {
+		ret = regmap_read(dev->regmap, 0x0d, &utmp);
+		if (!ret && (utmp == 0x8f || utmp == 0xf7))
+			*status = FE_HAS_SIGNAL | FE_HAS_CARRIER | FE_HAS_VITERBI |
+				  FE_HAS_SYNC | FE_HAS_LOCK;
+		dev->fe_status = *status;
+		mutex_unlock(&dev->base->i2c_mutex);
+		return ret;
+	}
 	switch (c->delivery_system) {
 	case SYS_DVBS:
 		ret = regmap_read(dev->regmap, 0x0d, &utmp);
@@ -3286,6 +3419,39 @@ static int m88rs6060_tune(struct dvb_frontend *fe, bool re_tune,
 
 	return 0;
 }
+static int m88rs6060_blind_result(struct m88rs6060_dev *dev,
+				 struct dtv_frontend_properties *p)
+{
+	u8 coarse[2], fine[2], rate[2];
+	unsigned int mode;
+	int ret;
+	s32 offset;
+
+	if (!(dev->fe_status & FE_HAS_LOCK))
+		return 0;
+	mutex_lock(&dev->base->i2c_mutex);
+	ret = regmap_update_bits(dev->regmap, 0x5d, 7, 0);
+	if (!ret)
+		ret = regmap_bulk_read(dev->regmap, 0x5e, coarse, 2);
+	if (!ret)
+		ret = regmap_update_bits(dev->regmap, 0x5d, 7, 6);
+	if (!ret)
+		ret = regmap_bulk_read(dev->regmap, 0x5e, fine, 2);
+	if (!ret)
+		ret = regmap_bulk_read(dev->regmap, 0x6d, rate, 2);
+	if (!ret)
+		ret = regmap_read(dev->regmap, 0x08, &mode);
+	if (!ret) {
+		offset = (s16)(coarse[1] << 8 | coarse[0]) - (s16)(fine[1] << 8 | fine[0]);
+		p->frequency = dev->blind_center_khz - div_s64((s64)offset * dev->mclk, 65536);
+		p->symbol_rate = DIV_ROUND_CLOSEST_ULL((u64)(rate[1] << 8 | rate[0]) *
+						      dev->mclk * 1000, 65536);
+		p->delivery_system = mode & 8 ? SYS_DVBS2 : SYS_DVBS;
+	}
+	mutex_unlock(&dev->base->i2c_mutex);
+	return ret;
+}
+
 static int m88rs6060_get_frontend(struct dvb_frontend *fe, struct dtv_frontend_properties *p)
 {
 	struct i2c_client *client = fe->demodulator_priv;
@@ -3363,6 +3529,8 @@ static int m88rs6060_get_frontend(struct dvb_frontend *fe, struct dtv_frontend_p
 		   		p->rolloff = ROLLOFF_AUTO;break;		   				   				   				
 		}
 		p->inversion = (p_info.is_spectrum_inv -1) ?INVERSION_ON : INVERSION_OFF;
+	if (dev->blind_acquisition)
+		return m88rs6060_blind_result(dev, p);
 
  return 0;
 }
@@ -3434,6 +3602,7 @@ static const struct dvb_frontend_ops m88rs6060_ops = {
 	},
 
 	.init = m88rs6060_init,
+	.set_property = m88rs6060_set_property,
 #ifdef HWTUNE
 	.get_frontend_algo = m88rs6060_get_algo,
 	.tune = m88rs6060_tune,
