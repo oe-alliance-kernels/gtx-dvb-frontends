@@ -15,7 +15,7 @@
 #ifndef FALSE
 #define FALSE 0
 #endif
-#define M88RS6060_FIRMWARE "dvb-demod-m88rs6060.fw"
+#define M88RS6060_FIRMWARE "gtmedia/gtxcombo/dvb-demod-m88rs6060.fw"
 
 //Improve the driver capability or not
 // 0:4mA, 1:8mA,2 :12mA , 3:16mA

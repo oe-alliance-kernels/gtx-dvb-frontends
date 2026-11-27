@@ -3642,7 +3642,7 @@ static int m88rs6060_probe(struct i2c_client *client)
 	dev->mclk = 96000;
 
 	memcpy(&dev->fe.ops, &m88rs6060_ops, sizeof(struct dvb_frontend_ops));
-	*cfg->fe = &dev->fe;
+	WRITE_ONCE(*cfg->fe, &dev->fe);
 	dev->fe_status = 0;
 
 	if(dev->config.HAS_CI){  //for 6910SECI
@@ -3719,6 +3719,9 @@ static int m88rs6060_remove(struct i2c_client *client)
 #endif
 {
 	struct m88rs6060_dev *dev = i2c_get_clientdata(client);
+	struct m88rs6060_cfg *cfg = dev_get_platdata(&client->dev);
+
+	WRITE_ONCE(*cfg->fe, NULL);
 	
 	dev_dbg(&client->dev, "\n");
 
@@ -3746,7 +3749,7 @@ static int m88rs6060_remove(struct i2c_client *client)
 }
 
 static const struct i2c_device_id m88rs6060_id_table[] = {
-	{"m88rs6060", 0},
+	{"gtx-m88rs6060", 0},
 	{}
 };
 
@@ -3754,7 +3757,8 @@ MODULE_DEVICE_TABLE(i2c, m88rs6060_id_table);
 
 static struct i2c_driver m88rs6060_driver = {
 	.driver = {
-		   .name = "m88rs6060",
+		   .name = "gtx-m88rs6060",
+		   .suppress_bind_attrs = true,
 		   },
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
 	.probe = m88rs6060_probe,
