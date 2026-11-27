@@ -50,6 +50,7 @@ struct m88rs6060_dev {
 	struct dvb_frontend fe;
 	struct m88rs6060_cfg config;
 
+	bool select_stream_on_lock;
 	bool TsClockChecked;  //clock retio
 	bool warm;		// for the init and download fw
 	s32 mclk;		/*main mclk */
@@ -2011,7 +2012,7 @@ static int m88rs6060_set_frontend(struct dvb_frontend *fe)
 	struct dtv_frontend_properties *c = &fe->dtv_property_cache;
 	int ret;
 	u32 symbol_rate_KSs;
-	unsigned tmp, tmp1;
+	unsigned tmp;
 	static const struct reg_sequence reset_buf[] = {
 		{0x7, 0x80}, {0x7, 0x0}
 
@@ -2022,21 +2023,17 @@ static int m88rs6060_set_frontend(struct dvb_frontend *fe)
 	u32 u32tmp;
 	s32 s32tmp;
 	u32 pls_mode, pls_code;
-	u8 pls[] = { 0x1, 0, 0 }, isi;
+	u8 pls[] = { 0x1, 0, 0 };
 	u8 buf[2];
-	int i = 0, j = 0;
-	unsigned tsid[16];
-	bool mis = false;
+	int i;
 
 	dev_dbg(&i2c->dev,
 		 "delivery_system=%u modulation=%u frequency=%u bandwidth_hz=%u symbol_rate=%u inversion=%u stream_id=%d\n",
 		 c->delivery_system, c->modulation, c->frequency,
 		 c->bandwidth_hz, c->symbol_rate, c->inversion, c->stream_id);
 
-	if (!dev->warm) {
-		ret = -EAGAIN;
-		goto err;
-	}
+	if (!dev->warm)
+		return -EAGAIN;
 
 	if(dev->config.RF_switch)
 		dev->config.RF_switch(i2c,dev->config.num,0);  //
@@ -2198,13 +2195,11 @@ static int m88rs6060_set_frontend(struct dvb_frontend *fe)
 	//if (ret)
 //		goto err;
 	if (c->stream_id != NO_STREAM_ID_FILTER) {
-		isi = c->stream_id & 0xff;
 		pls_mode = (c->stream_id >> 26) & 3;
 		pls_code = (c->stream_id >> 8) & 0x3ffff;
 		if (!pls_mode && !pls_code)
 			pls_code = 1;
 	} else {
-		isi = 0;
 		pls_mode = 0;
 		pls_code = 1;
 	}
@@ -2222,7 +2217,6 @@ static int m88rs6060_set_frontend(struct dvb_frontend *fe)
 		pls[2] = (pls_code >> 16) & 3;
 	}
 
-	dev_dbg(&i2c->dev, "isi = %d", isi);
 	dev_dbg(&i2c->dev, "pls mode %d, code %d\n", pls_mode, pls_code);
 	dev_dbg(&i2c->dev, "pls buf =%*ph \n", 3, pls);
 
@@ -2232,46 +2226,7 @@ static int m88rs6060_set_frontend(struct dvb_frontend *fe)
 	rs6060_set_reg(dev, 0x5c, 0xf4);
 	rs6060_set_reg(dev, 0x60, 0xcb);
 
-	for (i = 0; i < 150; i++) {
-		regmap_read(dev->regmap, 0x8, &tmp);
-		regmap_read(dev->regmap, 0xd, &tmp1);
-
-		if ((tmp1 == 0x8f) || (tmp1 == 0xf7))
-			break;
-		msleep(20);
-	}
-
-	if (tmp1 == 0x8f) {
-		regmap_read(dev->regmap, 0x89, &tmp);
-		regmap_read(dev->regmap, 0xca, &tmp1);
-		tmp &= 0x80;
-		regmap_write(dev->regmap, 0xca,
-			     (u8) ((tmp1 & 0xf7) | (tmp >> 4) | 0x02));
-		regmap_write(dev->regmap, 0xfa, 0x00);
-		regmap_write(dev->regmap, 0xf0, 0x00);
-		regmap_write(dev->regmap, 0xf0, 0x03);
-
-		msleep(20);
-		regmap_read(dev->regmap, 0xf1, &tmp1);
-		tmp1 &= 0x1f;
-		dev_dbg(&i2c->dev, "ISI cnt = %d \n", tmp1);
-		for (j = 0; j < tmp1; j++) {
-			regmap_write(dev->regmap, 0xf2, j);
-			regmap_read(dev->regmap, 0xf3, &tsid[j]);
-			dev_dbg(&i2c->dev, "ISI = %d \n", tsid[j]);
-		}
-		for (j = 0; j < tmp1; j++)
-			if (tsid[j] == isi) {
-				mis = true;
-				break;
-			}
-
-		if (mis)
-			regmap_write(dev->regmap, 0xf5, isi);
-		else
-			regmap_write(dev->regmap, 0xf5, tsid[0]);
-	}
-
+	dev->select_stream_on_lock = c->delivery_system == SYS_DVBS2;
 	dev->TsClockChecked = true;
 	
 	if(dev->config.HAS_CI)
@@ -2700,6 +2655,47 @@ static int m88rs6060_set_clock_ratio(struct m88rs6060_dev *dev )
 	}
 	return 0;	
 }
+static int m88rs6060_select_stream(struct m88rs6060_dev *dev,
+				   unsigned int stream_id)
+{
+	unsigned int value, count, first = 0;
+	int ret, index;
+
+	ret = regmap_read(dev->regmap, 0x89, &value);
+	if (ret)
+		return ret;
+	ret = regmap_update_bits(dev->regmap, 0xca, 0x0a, ((value & 0x80) >> 4) | 0x02);
+	if (ret)
+		return ret;
+	ret = regmap_write(dev->regmap, 0xfa, 0);
+	if (ret)
+		return ret;
+	ret = regmap_write(dev->regmap, 0xf0, 0);
+	if (ret)
+		return ret;
+	ret = regmap_write(dev->regmap, 0xf0, 3);
+	if (ret)
+		return ret;
+	msleep(20);
+	ret = regmap_read(dev->regmap, 0xf1, &count);
+	if (ret)
+		return ret;
+	count &= 0x1f;
+	for (index = 0; index < count; index++) {
+		ret = regmap_write(dev->regmap, 0xf2, index);
+		if (ret)
+			return ret;
+		ret = regmap_read(dev->regmap, 0xf3, &value);
+		if (ret)
+			return ret;
+		if (!index)
+			first = value;
+		if (value == (stream_id == NO_STREAM_ID_FILTER ? 0 : (stream_id & 0xff)))
+			return regmap_write(dev->regmap, 0xf5, value);
+	}
+	return count ? regmap_write(dev->regmap, 0xf5, first) : 0;
+}
+
 static int m88rs6060_read_status(struct dvb_frontend *fe,
 				 enum fe_status *status)
 {
@@ -2716,10 +2712,8 @@ static int m88rs6060_read_status(struct dvb_frontend *fe,
 
 	*status = 0;
 
-	if (!dev->warm) {
-		ret = -EAGAIN;
-		goto err;
-	}
+	if (!dev->warm)
+		return -EAGAIN;
 	mutex_lock(&dev->base->i2c_mutex);
 	switch (c->delivery_system) {
 	case SYS_DVBS:
@@ -2744,6 +2738,13 @@ static int m88rs6060_read_status(struct dvb_frontend *fe,
 		dev_dbg(&i2c->dev, "invalid delivery_system\n");
 		ret = -EINVAL;
 		goto err;
+	}
+
+	if ((*status & FE_HAS_LOCK) && dev->select_stream_on_lock) {
+		ret = m88rs6060_select_stream(dev, c->stream_id);
+		if (ret)
+			goto err;
+		dev->select_stream_on_lock = false;
 	}
 
 	dev->fe_status = *status;
