@@ -462,6 +462,13 @@ static int cxd2878_i2c_gate_ctrl(struct dvb_frontend *fe, int enable)
 	return cxd2878_i2c_repeater(dev, enable);
 }
 
+/* For configurations using the internal tuner behind the demodulator gate. */
+static bool cxd2878_has_ascot3(const struct cxd2878_dev *dev)
+{
+	return dev->chipid == SONY_DEMOD_CHIP_ID_CXD2878 ||
+	       dev->chipid == SONY_DEMOD_CHIP_ID_CXD6802;
+}
+
 static int ascot3_read_rssi(struct cxd2878_dev*dev,u32 frequency,s32 *rssi)
 {
 	int ret = 0;
@@ -500,7 +507,9 @@ static int ascot3_read_rssi(struct cxd2878_dev*dev,u32 frequency,s32 *rssi)
 
 	agcreg_x140 = ifagc*140;
 	
-	cxd2878_rdm(dev,dev->tuner_addr,0x69,&tmp,1);
+	ret = cxd2878_rdm(dev, dev->tuner_addr, 0x69, &tmp, 1);
+	if (ret)
+		goto err;
 	if_bpf_gc_x100 = if_bpf_gc_table[tmp&0xF]*100;
 	
 	if(agcreg_x140>9945)
@@ -2477,15 +2486,20 @@ static int cxd2878_set_dvbt2(struct dvb_frontend *fe)
 		
 	dev->bandwidth = (enum sony_dtv_bandwidth_t)(c->bandwidth_hz/1000000);
 
-	/* Configure for manual PLP selection. */
-	ret = cxd2878_wr(dev,dev->slvt,0x00,0x23);
-	if(ret)
+	ret = cxd2878_wr(dev, dev->slvt, 0x00, 0x23);
+	if (ret)
 		goto err;
-	ret = cxd2878_wr(dev,dev->slvt,0xAF,c->stream_id & 0xFF);
-	if(ret)
-		goto err;
-	ret = cxd2878_wr(dev,dev->slvt,0xAD,0x1);
-	if(ret)
+	if (c->stream_id != NO_STREAM_ID_FILTER) {
+		if (c->stream_id > 255) {
+			ret = -EINVAL;
+			goto err;
+		}
+		ret = cxd2878_wr(dev, dev->slvt, 0xaf, c->stream_id);
+		if (ret)
+			goto err;
+	}
+	ret = cxd2878_wr(dev, dev->slvt, 0xad, c->stream_id != NO_STREAM_ID_FILTER);
+	if (ret)
 		goto err;
 
 	// set profile
@@ -3235,15 +3249,17 @@ static int cxd2878_init(struct dvb_frontend *fe)
 	msleep(2);
 
 	if (dev->tuner_addr) {
-	//init internal tuner
-		cxd2878_i2c_repeater(dev,1);
-	
-		if(dev->chipid == SONY_DEMOD_CHIP_ID_CXD6802)
-			ascot3_init(dev); //tuner=cxd2878a
-		else if((dev->chipid == SONY_DEMOD_CHIP_ID_CXD6822)||(dev->chipid == SONY_DEMOD_CHIP_ID_CXD2878A))
-			freia_init(dev); // tuner =cxd6866
-		
-		cxd2878_i2c_repeater(dev,0);
+		ret = cxd2878_i2c_repeater(dev, true);
+		if (ret)
+			goto err;
+		if (cxd2878_has_ascot3(dev))
+			ret = ascot3_init(dev);
+		else if (dev->chipid == SONY_DEMOD_CHIP_ID_CXD6822 ||
+			 dev->chipid == SONY_DEMOD_CHIP_ID_CXD2878A)
+			ret = freia_init(dev);
+		ret |= cxd2878_i2c_repeater(dev, false);
+		if (ret)
+			goto err;
 	}
 
 
@@ -3304,7 +3320,7 @@ static int cxd2878_read_status(struct dvb_frontend *fe,
 	u32 ifout,per = 0;
 	u8 tmp[2],qam = 0;
 	u16 tmp16 = 0;
-	s32  rflevel,snr=0,rflevel_dBm=0;
+	s32 rflevel, snr = 0, rflevel_dBm;
 	
 	mutex_lock(&dev->base->i2c_lock);
 	
@@ -3404,25 +3420,32 @@ static int cxd2878_read_status(struct dvb_frontend *fe,
   	    	cxd2878_lock_flag(dev,0);//unlocked 
 	  }
 
-	if (dev->tuner_addr) {
-		/*rf signal*/	
-		ret |= cxd2878_i2c_repeater(dev,1);
-		if(dev->chipid == SONY_DEMOD_CHIP_ID_CXD6802)
-			ret |= ascot3_read_rssi(dev,c->frequency/1000,&rflevel); //unit khz
-		else if((dev->chipid == SONY_DEMOD_CHIP_ID_CXD6822)||(dev->chipid == SONY_DEMOD_CHIP_ID_CXD2878A))
-			ret |= freia_read_rssi(dev,c->frequency/1000,&rflevel);		
-		ret |= cxd2878_i2c_repeater(dev,0);
-		
-		rflevel-=ifout;
-		rflevel+=256;
-		rflevel_dBm =rflevel/100;
-	}
-
+	c->strength.len = 1;
+	c->strength.stat[0].scale = FE_SCALE_NOT_AVAILABLE;
 	if (fe->ops.tuner_ops.get_rf_strength) {
-		ret |= fe->ops.tuner_ops.get_rf_strength(fe, &tmp16);
+		if (fe->ops.tuner_ops.get_rf_strength(fe, &tmp16))
+			goto no_strength;
 		rflevel = (s16)tmp16 * 100;
-		rflevel_dBm =rflevel/100;
+	} else if (dev->tuner_addr) {
+		int rssi_err;
+
+		if (cxd2878_i2c_repeater(dev, true))
+			goto no_strength;
+		if (cxd2878_has_ascot3(dev))
+			rssi_err = ascot3_read_rssi(dev, c->frequency / 1000, &rflevel);
+		else if (dev->chipid == SONY_DEMOD_CHIP_ID_CXD6822 ||
+			 dev->chipid == SONY_DEMOD_CHIP_ID_CXD2878A)
+			rssi_err = freia_read_rssi(dev, c->frequency / 1000, &rflevel);
+		else
+			rssi_err = -ENODATA;
+		rssi_err |= cxd2878_i2c_repeater(dev, false);
+		if (rssi_err)
+			goto no_strength;
+		rflevel += 256 - (s32)ifout;
+	} else {
+		goto no_strength;
 	}
+	rflevel_dBm = rflevel / 100;
 
 	c->strength.len = 2;
 	c->strength.stat[0].scale = FE_SCALE_DECIBEL;
@@ -3442,6 +3465,7 @@ static int cxd2878_read_status(struct dvb_frontend *fe,
 	else 
 		c->strength.stat[1].svalue = 10;   //no signal or very weak signal
 		
+no_strength:
 	c->cnr.len =1;
 	c->cnr.stat[0].scale = FE_SCALE_NOT_AVAILABLE;
 
@@ -3731,10 +3755,13 @@ static int cxd2878_set_frontend(struct dvb_frontend *fe)
 		c->bandwidth_hz, c->symbol_rate, c->inversion,
 		c->stream_id);
 	
-		mutex_lock(&dev->base->i2c_lock);
+	if (!dev->warm) {
+		ret = cxd2878_init(fe);
+		if (ret)
+			return ret;
+	}
 
-	if(!dev->warm)
-	    cxd2878_init(fe);
+	mutex_lock(&dev->base->i2c_lock);
 			
 	if(dev->base->config->RF_switch)
 		dev->base->config->RF_switch(dev->base->i2c,dev->base->config->rf_port,1);
@@ -3768,7 +3795,7 @@ static int cxd2878_set_frontend(struct dvb_frontend *fe)
 	if (dev->tuner_addr) {
 			// set tuner
 		ret |= cxd2878_i2c_repeater(dev,1);
-		if(dev->chipid == SONY_DEMOD_CHIP_ID_CXD6802)
+		if (cxd2878_has_ascot3(dev))
 			ret |= ascot3_tune(dev,c->frequency/1000); //unit khz
 		else if((dev->chipid == SONY_DEMOD_CHIP_ID_CXD6822)||(dev->chipid == SONY_DEMOD_CHIP_ID_CXD2878A))
 			ret |= freia_tune(dev,c->frequency/1000); //unit khz
@@ -3815,14 +3842,7 @@ static int cxd2878_tune(struct dvb_frontend*fe,bool re_tune,
 	}
 	*delay = HZ;
 	
-	ret = cxd2878_read_status(fe,status);
-	if(ret)
-		ret;
-	
-	if (*status & FE_HAS_LOCK)
-			return 0;
-	
-	return 0;
+	return cxd2878_read_status(fe, status);
 }
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
