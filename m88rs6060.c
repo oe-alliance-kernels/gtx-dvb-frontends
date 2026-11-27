@@ -2344,6 +2344,8 @@ static int m88rs6060_set_frontend(struct dvb_frontend *fe)
 	dev_dbg(&i2c->dev, "pls buf =%*ph \n", 3, pls);
 
 	ret = regmap_bulk_write(dev->regmap, 0x22, pls, 3);
+	if (ret)
+		goto err;
 
 	rs6060_set_reg(dev, 0x5b, 0xcc);
 	rs6060_set_reg(dev, 0x5c, 0xf4);
@@ -2817,6 +2819,8 @@ static int m88rs6060_select_stream(struct m88rs6060_dev *dev,
 		if (value == (stream_id == NO_STREAM_ID_FILTER ? 0 : (stream_id & 0xff)))
 			return regmap_write(dev->regmap, 0xf5, value);
 	}
+	if (stream_id != NO_STREAM_ID_FILTER)
+		return 1; /* ISI not present in the current stream list. */
 	return count ? regmap_write(dev->regmap, 0xf5, first) : 0;
 }
 
@@ -2875,9 +2879,14 @@ static int m88rs6060_read_status(struct dvb_frontend *fe,
 
 	if ((*status & FE_HAS_LOCK) && dev->select_stream_on_lock) {
 		ret = m88rs6060_select_stream(dev, c->stream_id);
-		if (ret)
+		if (ret < 0)
 			goto err;
-		dev->select_stream_on_lock = false;
+		if (ret)
+			*status &= ~(FE_HAS_SYNC | FE_HAS_LOCK);
+		else
+			dev->select_stream_on_lock = false;
+	} else if (!(*status & FE_HAS_LOCK) && c->delivery_system == SYS_DVBS2) {
+		dev->select_stream_on_lock = true;
 	}
 
 	dev->fe_status = *status;
