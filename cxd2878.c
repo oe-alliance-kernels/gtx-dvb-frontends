@@ -4125,16 +4125,16 @@ struct dvb_frontend*cxd2878_attach(const struct cxd2878_config*config,
 	dev->state	= SONY_DEMOD_STATE_UNKNOWN;
 	dev->system	= SONY_DTV_SYSTEM_UNKNOWN;
 	
-	dev->iffreqConfig.configDVBT_5 = SONY_DEMOD_MAKE_IFFREQ_CONFIG(3.6);
-	dev->iffreqConfig.configDVBT_6 = SONY_DEMOD_MAKE_IFFREQ_CONFIG(3.6);
-	dev->iffreqConfig.configDVBT_7 = SONY_DEMOD_MAKE_IFFREQ_CONFIG(4.2);
-	dev->iffreqConfig.configDVBT_8 = SONY_DEMOD_MAKE_IFFREQ_CONFIG(4.8);
+	dev->iffreqConfig.configDVBT_5 = config->terrestrial_if ?: SONY_DEMOD_MAKE_IFFREQ_CONFIG(3.6);
+	dev->iffreqConfig.configDVBT_6 = config->terrestrial_if ?: SONY_DEMOD_MAKE_IFFREQ_CONFIG(3.6);
+	dev->iffreqConfig.configDVBT_7 = config->terrestrial_if ?: SONY_DEMOD_MAKE_IFFREQ_CONFIG(4.2);
+	dev->iffreqConfig.configDVBT_8 = config->terrestrial_if ?: SONY_DEMOD_MAKE_IFFREQ_CONFIG(4.8);
 
-	dev->iffreqConfig.configDVBT2_1_7 = SONY_DEMOD_MAKE_IFFREQ_CONFIG(3.5);
-	dev->iffreqConfig.configDVBT2_5 = SONY_DEMOD_MAKE_IFFREQ_CONFIG(3.6);
-	dev->iffreqConfig.configDVBT2_6 = SONY_DEMOD_MAKE_IFFREQ_CONFIG(3.6);
-	dev->iffreqConfig.configDVBT2_7 = SONY_DEMOD_MAKE_IFFREQ_CONFIG(4.2);
-	dev->iffreqConfig.configDVBT2_8 = SONY_DEMOD_MAKE_IFFREQ_CONFIG(4.8);
+	dev->iffreqConfig.configDVBT2_1_7 = config->terrestrial_if ?: SONY_DEMOD_MAKE_IFFREQ_CONFIG(3.5);
+	dev->iffreqConfig.configDVBT2_5 = config->terrestrial_if ?: SONY_DEMOD_MAKE_IFFREQ_CONFIG(3.6);
+	dev->iffreqConfig.configDVBT2_6 = config->terrestrial_if ?: SONY_DEMOD_MAKE_IFFREQ_CONFIG(3.6);
+	dev->iffreqConfig.configDVBT2_7 = config->terrestrial_if ?: SONY_DEMOD_MAKE_IFFREQ_CONFIG(4.2);
+	dev->iffreqConfig.configDVBT2_8 = config->terrestrial_if ?: SONY_DEMOD_MAKE_IFFREQ_CONFIG(4.8);
 
 	dev->iffreqConfig.configDVBC_6 = SONY_DEMOD_MAKE_IFFREQ_CONFIG(3.7);
 	dev->iffreqConfig.configDVBC_7 = SONY_DEMOD_MAKE_IFFREQ_CONFIG(4.9);

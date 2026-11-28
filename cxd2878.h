@@ -24,6 +24,7 @@ struct cxd2878_config{
 	enum sony_demod_xtal_t xtal;
 	u8 tuner_addr;
 	enum sony_ascot3_xtal_t tuner_xtal;
+	u32 terrestrial_if; /* Encoded fixed DVB-T/T2 IF, or zero for per-bandwidth defaults. */
 
 	//for ts
 	 //           - 0: Serial output.

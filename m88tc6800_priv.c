@@ -878,12 +878,17 @@ int m88tc6800_get_rf_power(struct m88tc6800_priv *priv, s32 *strength)
 	u32 freq_khz = priv->frequency_hz / 1000;
 	s32 gain_x10, level;
 	u8 gain, front_end_cfg, power_det;
+	int ret;
 
 	while (freq_khz >= band->below_khz)
 		band++;
 
-	m88tc6800_read_reg(priv, 0x63, &gain);
-	m88tc6800_read_reg(priv, 0x8b, &front_end_cfg);
+	ret = m88tc6800_read_reg(priv, 0x63, &gain);
+	if (ret)
+		return ret;
+	ret = m88tc6800_read_reg(priv, 0x8b, &front_end_cfg);
+	if (ret)
+		return ret;
 	front_end_cfg &= 0x77;
 
 	gain_x10 = gain * 10 + band->gain_ref_x10;
@@ -909,7 +914,9 @@ int m88tc6800_get_rf_power(struct m88tc6800_priv *priv, s32 *strength)
 	else if (freq_khz >= 366001 && freq_khz <= 374000)
 		gain_x10 += 60;
 
-	m88tc6800_read_reg(priv, 0xc8, &power_det);
+	ret = m88tc6800_read_reg(priv, 0xc8, &power_det);
+	if (ret)
+		return ret;
 
 	/* xm_list_dBm[] is in 0.01 dB, 0x1a9 is the detector reference. */
 	level = (s32)(xm_list_dBm[power_det] / 10 - 0x1a9 - (u32)gain_x10) / 10;

@@ -174,7 +174,7 @@ static int m88tc6800_set_params(struct dvb_frontend *fe)
 		goto err;
 
 	priv->frequency_hz = freq_khz * 1000;
-	priv->bandwidth_hz = bw;
+	priv->bandwidth_hz = bw * 1000;
 
 	if (fe->ops.i2c_gate_ctrl)
 		fe->ops.i2c_gate_ctrl(fe, 0);
@@ -206,16 +206,21 @@ static int m88tc6800_get_bandwidth(struct dvb_frontend *fe, u32 *bandwidth)
 static int m88tc6800_get_rf_strength(struct dvb_frontend *fe, u16 *strength)
 {
 	struct m88tc6800_priv *priv = fe->tuner_priv;
-	int power;
+	s32 power;
+	int ret, close_ret = 0;
 
+	if (fe->ops.i2c_gate_ctrl) {
+		ret = fe->ops.i2c_gate_ctrl(fe, 1);
+		if (ret)
+			return ret;
+	}
+	ret = m88tc6800_get_rf_power(priv, &power);
 	if (fe->ops.i2c_gate_ctrl)
-		fe->ops.i2c_gate_ctrl(fe, 1);
-
-	m88tc6800_get_rf_power(priv, &power);
-
-	if (fe->ops.i2c_gate_ctrl)
-		fe->ops.i2c_gate_ctrl(fe, 0);
-
+		close_ret = fe->ops.i2c_gate_ctrl(fe, 0);
+	if (ret || close_ret)
+		return ret ? ret : close_ret;
+	/* The Sony demodulator consumes this value as signed whole dBm. */
+	*strength = (s16)power;
 	return 0;
 }
 
@@ -274,6 +279,7 @@ struct dvb_frontend *m88tc6800_attach(struct dvb_frontend *fe,
 
 	return fe;
 err:
+	fe->tuner_priv = NULL;
 	kfree(priv);
 	return NULL;
 }

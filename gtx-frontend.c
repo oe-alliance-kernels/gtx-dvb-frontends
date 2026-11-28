@@ -12,6 +12,7 @@
 #include <media/dvb_frontend.h>
 #include "cxd2878.h"
 #include "m88rs6060.h"
+#include "m88tc6800.h"
 
 int m88rs6060_i2c_register(void);
 static DEFINE_MUTEX(gtx_sat_lock);
@@ -65,11 +66,15 @@ out:
 
 static struct dvb_frontend *gtx_attach_sony(const struct demod_config *cfg)
 {
+	const struct tuner_config *tuner = &cfg->tuner0;
+	struct dvb_frontend *fe;
+	struct m88tc6800_config rf;
 	bool gpio2_antenna = of_machine_is_compatible("gtmedia,gt-combo");
 	struct cxd2878_config config = {
 		.addr_slvt = cfg->i2c_addr,
 		.xtal = cfg->xtal,
-		.tuner_addr = 0x60,
+		.tuner_addr = tuner->id == AM_TUNER_M88TC6K ? 0 : 0x60,
+		.terrestrial_if = tuner->id == AM_TUNER_M88TC6K ? SONY_DEMOD_MAKE_IFFREQ_CONFIG(4.5) : 0,
 		.tuner_xtal = SONY_ASCOT3_XTAL_24000KHz,
 		.ts_mode = cfg->ts_out_mode,
 		.ts_ser_data = cfg->ts_data_pin,
@@ -80,7 +85,23 @@ static struct dvb_frontend *gtx_attach_sony(const struct demod_config *cfg)
 	};
 
 	gtx_reset_frontend(&cfg->reset);
-	return cxd2878_attach(&config, cfg->i2c_adap);
+	fe = cxd2878_attach(&config, cfg->i2c_adap);
+	if (!fe || tuner->id != AM_TUNER_M88TC6K)
+		return fe;
+
+	rf = (struct m88tc6800_config) {
+		.addr = tuner->i2c_addr,
+		.xtal = tuner->xtal ? 27000 : 24000,
+		.xtal_cap = tuner->xtal_cap,
+		.dac_gain = 2,
+		.dac = 4570,
+	};
+	if (!tuner->i2c_adap || !m88tc6800_attach(fe, tuner->i2c_adap, &rf)) {
+		dev_err(&cfg->i2c_adap->dev, "M88TC6800 attach failed at 0x%02x\n", rf.addr);
+		fe->ops.release(fe);
+		return NULL;
+	}
+	return fe;
 }
 
 static int __init gtx_frontends_init(void)
