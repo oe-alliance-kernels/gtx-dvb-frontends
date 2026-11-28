@@ -7,6 +7,7 @@
 #include <linux/i2c.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
 #include <linux/amlogic/aml_demod_common.h>
 #include <media/dvb_frontend.h>
 #include "cxd2878.h"
@@ -64,6 +65,7 @@ out:
 
 static struct dvb_frontend *gtx_attach_sony(const struct demod_config *cfg)
 {
+	bool gpio2_antenna = of_machine_is_compatible("gtmedia,gt-combo");
 	struct cxd2878_config config = {
 		.addr_slvt = cfg->i2c_addr,
 		.xtal = cfg->xtal,
@@ -73,7 +75,8 @@ static struct dvb_frontend *gtx_attach_sony(const struct demod_config *cfg)
 		.ts_ser_data = cfg->ts_data_pin,
 		.ts_clk = cfg->ts_clk,
 		.ts_clk_mask = 1,
-		.lock_flag = 1,
+		.lock_flag = !gpio2_antenna,
+		.antenna_power_gpio2 = gpio2_antenna,
 	};
 
 	gtx_reset_frontend(&cfg->reset);

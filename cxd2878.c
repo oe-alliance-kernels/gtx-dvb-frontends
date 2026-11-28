@@ -222,7 +222,9 @@ static int cxd2878_wrm(struct cxd2878_dev *dev,u8 addr, u8 reg,u8*buf,u8 len)
 		.len = len+1,
 	};
 	ret = i2c_transfer(dev->base->i2c,&msg,1);
-	if(ret<0){
+	if (ret != 1) {
+		if (ret >= 0)
+			ret = -EREMOTEIO;
 		dev_warn(&dev->base->i2c->dev,
 			"%s: i2c wrm err(%i) @0x%02x (len=%d)\n",
 			KBUILD_MODNAME, ret, reg, len);
@@ -248,7 +250,9 @@ static int cxd2878_rdm(struct cxd2878_dev *dev,u8 addr, u8 reg, u8* buf, u32 len
 	};
 
 	ret = i2c_transfer(dev->base->i2c, msg, 2);
-	if (ret < 0) {
+	if (ret != 2) {
+		if (ret >= 0)
+			ret = -EREMOTEIO;
 		dev_warn(&dev->base->i2c->dev,
 			"%s: i2c rdm err(%i) @0x%02x (len=%d)\n",
 			KBUILD_MODNAME, ret, addr, len);
@@ -3194,6 +3198,46 @@ static void cxd2878_lock_flag(struct cxd2878_dev *dev,bool enable)
 	
 	return;
 }
+/* The C20 INN8186 terrestrial supply is enabled by the Sony GPIO2 output.
+ * Caller holds i2c_lock across the bank select, masked updates and latch read.
+ */
+static int cxd2878_antenna_power(struct cxd2878_dev *dev, bool enable)
+{
+	const u8 mask = BIT(2);
+	u8 latch;
+	int ret;
+
+	/* Set the output latch before enabling the output driver. */
+	ret = cxd2878_SetBankAndRegisterBits(dev, dev->slvx, 0x00, 0xa2,
+					     enable ? mask : 0, mask);
+	if (!ret)
+		ret = cxd2878_SetRegisterBits(dev, dev->slvx, 0xa5, 0, 0x0f);
+	if (!ret)
+		ret = cxd2878_SetRegisterBits(dev, dev->slvx, 0x82, 0, mask);
+	if (!ret)
+		ret = cxd2878_rdm(dev, dev->slvx, 0xa2, &latch, 1);
+	if (!ret && !!(latch & mask) != enable)
+		ret = -EIO;
+	if (ret && enable)
+		cxd2878_SetBankAndRegisterBits(dev, dev->slvx, 0, 0xa2, 0, mask);
+	return ret;
+}
+
+static int cxd2878_set_antenna_voltage(struct dvb_frontend *fe,
+				     enum fe_sec_voltage voltage)
+{
+	struct cxd2878_dev *dev = fe->demodulator_priv;
+	int ret;
+
+	if (voltage != SEC_VOLTAGE_OFF && voltage != SEC_VOLTAGE_13)
+		return -EINVAL;
+
+	mutex_lock(&dev->base->i2c_lock);
+	ret = cxd2878_antenna_power(dev, voltage == SEC_VOLTAGE_13);
+	mutex_unlock(&dev->base->i2c_lock);
+	return ret;
+}
+
 static int cxd2878_init(struct dvb_frontend *fe)
 {
 	struct cxd2878_dev*dev = fe->demodulator_priv;
@@ -3244,6 +3288,12 @@ static int cxd2878_init(struct dvb_frontend *fe)
 
 	dev->state = SONY_DEMOD_STATE_SLEEP;
 	
+	if (dev->base->config->antenna_power_gpio2) {
+		ret = cxd2878_antenna_power(dev, false);
+		if (ret)
+			goto err;
+	}
+
 	/*setup tuner i2c bus*/
 	cxd2878_SetBankAndRegisterBits(dev,dev->slvx,0x00,0x1A,0x01,0xFF);
 	msleep(2);
@@ -4105,6 +4155,8 @@ struct dvb_frontend*cxd2878_attach(const struct cxd2878_config*config,
 	
 	memcpy(&dev->fe.ops,&cxd2878_ops,sizeof(struct dvb_frontend_ops));
 	dev->fe.demodulator_priv = dev;
+	if (config->antenna_power_gpio2)
+		dev->fe.ops.set_voltage = cxd2878_set_antenna_voltage;
 	
 	base = match_base(i2c,config->addr_slvt);
 	if(base){
