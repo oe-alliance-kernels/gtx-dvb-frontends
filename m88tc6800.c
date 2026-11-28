@@ -144,6 +144,34 @@ err:
 	return ret;
 }
 
+static int m88tc6800_set_cable_profile(struct m88tc6800_priv *priv)
+{
+	static const struct {
+		u8 index_reg, index, value;
+	} settings[] = {
+		{ 0x39, 0x05, 0x3f }, { 0x39, 0x06, 0x03 },
+		{ 0x39, 0x07, 0x0d }, { 0x39, 0x08, 0x09 },
+		{ 0x39, 0x09, 0x00 }, { 0x39, 0x0a, 0x00 },
+		{ 0x39, 0x0b, 0x01 }, { 0x39, 0x0c, 0x00 },
+		{ 0x39, 0x0d, 0x7f }, { 0x39, 0x1a, 0x08 },
+		{ 0x39, 0x1b, 0x0d }, { 0x4e, 0x2b, 0x0a },
+		{ 0x4e, 0x2c, 0x10 }, { 0x4e, 0x2f, 0x01 },
+		{ 0x4e, 0x29, 0xcc },
+	};
+	unsigned int i;
+	int ret;
+
+	for (i = 0; i < ARRAY_SIZE(settings); i++) {
+		ret = m88tc6800_write_reg(priv, settings[i].index_reg, settings[i].index);
+		if (ret)
+			return ret;
+		ret = m88tc6800_write_reg(priv, settings[i].index_reg + 1, settings[i].value);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
 static int m88tc6800_set_params(struct dvb_frontend *fe)
 {
 	struct dtv_frontend_properties *c = &fe->dtv_property_cache;
@@ -169,6 +197,12 @@ static int m88tc6800_set_params(struct dvb_frontend *fe)
 	if (fe->ops.i2c_gate_ctrl)
 		fe->ops.i2c_gate_ctrl(fe, 1);
 
+	if (c->delivery_system == SYS_DVBC_ANNEX_A ||
+	    c->delivery_system == SYS_DVBC_ANNEX_C) {
+		ret = m88tc6800_set_cable_profile(priv);
+		if (ret)
+			goto err;
+	}
 	ret = m88tc6800_set_freq(priv, freq_khz, bw);
 	if (ret)
 		goto err;
